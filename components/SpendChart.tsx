@@ -1,7 +1,9 @@
 "use client";
 
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { formatMonth, formatUsd } from "@/lib/format";
+import { formatCurrency, formatMonth, type Currency } from "@/lib/format";
+
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 export interface MonthlySpend {
   month: string;
@@ -10,7 +12,7 @@ export interface MonthlySpend {
   failed: number;
 }
 
-export default function SpendChart({ data }: { data: MonthlySpend[] }) {
+export default function SpendChart({ data, currency }: { data: MonthlySpend[]; currency: Currency }) {
   const hasFailed = data.some((d) => d.failed > 0);
   return (
     <div className="h-64 w-full text-stone-500 dark:text-slate-400">
@@ -25,16 +27,16 @@ export default function SpendChart({ data }: { data: MonthlySpend[] }) {
             axisLine={false}
           />
           <YAxis
-            tickFormatter={(v: number) => `$${v}`}
+            tickFormatter={(v: number) => `${currency === "LKR" ? "Rs " : "$"}${compact.format(v)}`}
             tick={{ fill: "currentColor", fontSize: 12 }}
             tickLine={false}
             axisLine={false}
-            width={56}
+            width={64}
           />
           <Tooltip
             cursor={{ fill: "currentColor", fillOpacity: 0.08 }}
             labelFormatter={(m) => formatMonth(String(m))}
-            formatter={(value) => formatUsd(Number(value))}
+            formatter={(value) => formatCurrency(Number(value), currency)}
             contentStyle={{ borderRadius: 6, fontSize: 12 }}
           />
           <Legend iconType="square" wrapperStyle={{ fontSize: 12 }} />

@@ -1,13 +1,16 @@
 import type { BillingRecord } from "@/types/billing";
 
-const usd = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
+export type Currency = "USD" | "LKR";
 
-export const formatUsd = (value: number): string => usd.format(value);
+const formatters: Record<Currency, Intl.NumberFormat> = {
+  USD: new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+  LKR: new Intl.NumberFormat("en-US", { style: "currency", currency: "LKR", minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+};
+
+/** Formats a value that is already in the given currency (no conversion). */
+export const formatCurrency = (value: number, currency: Currency): string => formatters[currency].format(value);
+
+export const formatUsd = (value: number): string => formatCurrency(value, "USD");
 
 export function parseCost(record: BillingRecord): number {
   const value = parseFloat(record.CostUSD);
@@ -29,13 +32,18 @@ const csvCell = (value: string | number): string => {
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
-export function recordsToCsv(records: BillingRecord[]): string {
-  const header = ["Account Name", "Account ID", "Billing Month", "Cost (USD)", "Payment Status"];
-  const rows = records.map((r) =>
-    [r.AccountName, r.AccountId, r.Month, parseCost(r).toFixed(2), r.PaymentStatus]
-      .map(csvCell)
-      .join(","),
-  );
+/** Pass `lkrRate` (LKR per 1 USD) to add a converted LKR column. */
+export function recordsToCsv(records: BillingRecord[], lkrRate: number | null = null): string {
+  const header = ["Account Name", "Account ID", "Billing Month", "Cost (USD)"];
+  if (lkrRate) header.push("Cost (LKR)", "Rate (LKR per USD)");
+  header.push("Payment Status");
+  const rows = records.map((r) => {
+    const cost = parseCost(r);
+    const cells: (string | number)[] = [r.AccountName, r.AccountId, r.Month, cost.toFixed(2)];
+    if (lkrRate) cells.push((cost * lkrRate).toFixed(2), lkrRate.toFixed(4));
+    cells.push(r.PaymentStatus);
+    return cells.map(csvCell).join(",");
+  });
   return "\uFEFF" + [header.join(","), ...rows].join("\r\n");
 }
 

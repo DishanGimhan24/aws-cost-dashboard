@@ -21,7 +21,7 @@ import {
   Building2,
 } from "lucide-react";
 import type { BillingRecord, CostApiResponse, PaymentStatus } from "@/types/billing";
-import { downloadCsv, formatMonth, formatUsd, parseCost, recordsToCsv } from "@/lib/format";
+import { downloadCsv, formatCurrency, formatMonth, parseCost, recordsToCsv, type Currency } from "@/lib/format";
 import type { MonthlySpend } from "./SpendChart";
 
 const SpendChart = dynamic(() => import("./SpendChart"), {
@@ -55,6 +55,12 @@ interface Settled {
   at: number;
 }
 
+interface ExchangeRate {
+  rate: number;
+  updatedAt: string;
+  source: string;
+}
+
 export default function Dashboard() {
   const router = useRouter();
   const [month, setMonth] = useState<string>(ALL);
@@ -66,6 +72,9 @@ export default function Dashboard() {
   const [months, setMonths] = useState<string[]>([]);
   const [settled, setSettled] = useState<Settled | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [currency, setCurrency] = useState<Currency>("USD");
+  const [exchange, setExchange] = useState<ExchangeRate | null>(null);
+  const [rateError, setRateError] = useState(false);
 
   const key = `${month}|${status}|${nonce}`;
   const loading = settled?.key !== key;
@@ -110,6 +119,26 @@ export default function Dashboard() {
     return () => controller.abort();
   }, [key, month, status, router]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch("/api/rate", { cache: "no-store", signal: controller.signal });
+        const body = (await res.json().catch(() => null)) as (ExchangeRate & { error?: string }) | null;
+        if (!res.ok || !body?.rate) throw new Error(body?.error ?? "Rate unavailable");
+        setExchange(body);
+        setRateError(false);
+      } catch {
+        if (!controller.signal.aborted) setRateError(true);
+      }
+    })();
+    return () => controller.abort();
+  }, [nonce]);
+
+  const active: Currency = currency === "LKR" && exchange ? "LKR" : "USD";
+  const factor = active === "LKR" && exchange ? exchange.rate : 1;
+  const fmt = (usdValue: number) => formatCurrency(usdValue * factor, active);
+
   const visible = useMemo<BillingRecord[]>(() => {
     const q = query.trim().toLowerCase();
     const rows = (data?.records ?? []).filter(
@@ -144,8 +173,8 @@ export default function Dashboard() {
     }
     return Array.from(byMonth.values())
       .sort((a, b) => a.month.localeCompare(b.month))
-      .map((r) => ({ ...r, paid: +r.paid.toFixed(2), unpaid: +r.unpaid.toFixed(2), failed: +r.failed.toFixed(2) }));
-  }, [visible]);
+      .map((r) => ({ ...r, paid: +(r.paid * factor).toFixed(2), unpaid: +(r.unpaid * factor).toFixed(2), failed: +(r.failed * factor).toFixed(2) }));
+  }, [visible, factor]);
 
   async function copyId(id: string) {
     try {
@@ -159,7 +188,7 @@ export default function Dashboard() {
 
   function exportCsv() {
     const name = `aws-billing-${month === ALL ? "all-months" : month}-${status.toLowerCase()}.csv`;
-    downloadCsv(name, recordsToCsv(visible));
+    downloadCsv(name, recordsToCsv(visible, active === "LKR" ? factor : null));
   }
 
   async function logout() {
@@ -173,11 +202,11 @@ export default function Dashboard() {
   const showChart = month === ALL && chartData.length > 0;
 
   const kpis = [
-    { label: "Total spend", value: formatUsd(summary.total_usd), icon: Wallet, tone: "text-sky-600 dark:text-sky-400" },
-    { label: "Paid", value: formatUsd(summary.paid_usd), icon: CircleCheck, tone: "text-emerald-600 dark:text-emerald-400" },
+    { label: "Total spend", value: fmt(summary.total_usd), icon: Wallet, tone: "text-sky-600 dark:text-sky-400" },
+    { label: "Paid", value: fmt(summary.paid_usd), icon: CircleCheck, tone: "text-emerald-600 dark:text-emerald-400" },
     {
       label: "Unpaid / pending",
-      value: formatUsd(summary.unpaid_usd),
+      value: fmt(summary.unpaid_usd),
       icon: Clock,
       tone: summary.unpaid_usd > 0 ? "text-amber-600 dark:text-amber-400" : "text-stone-400 dark:text-slate-500",
     },
@@ -254,6 +283,24 @@ export default function Dashboard() {
           ))}
         </div>
 
+        <div role="group" aria-label="Currency" className="inline-flex rounded-md border border-stone-300 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900">
+          {(["USD", "LKR"] as const).map((c) => (
+            <button
+              key={c}
+              type="button"
+              aria-pressed={currency === c}
+              onClick={() => setCurrency(c)}
+              className={`rounded px-3 py-1.5 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-sky-600 ${
+                currency === c
+                  ? "bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950"
+                  : "text-stone-600 hover:bg-stone-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              {c}
+            </button>
+          ))}
+        </div>
+
         <div className="relative min-w-56 flex-1 sm:max-w-xs">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-stone-400" aria-hidden />
           <input
@@ -276,6 +323,16 @@ export default function Dashboard() {
         </div>
       </section>
 
+      {currency === "LKR" && (
+        <p role="status" className="mb-4 text-sm text-stone-500 dark:text-slate-400">
+          {exchange
+            ? `Converted at 1 USD = ${exchange.rate.toFixed(2)} LKR (live rate from ${exchange.source}, updated ${new Date(exchange.updatedAt).toLocaleString()}).`
+            : rateError
+              ? "Exchange rate unavailable, so amounts are shown in USD. Press Refresh to try again."
+              : "Loading exchange rate…"}
+        </p>
+      )}
+
       {error && (
         <div role="alert" className="mb-4 flex items-start gap-3 rounded-lg border border-rose-300 bg-rose-50 p-4 text-sm text-rose-900 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-200">
           <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -292,7 +349,7 @@ export default function Dashboard() {
       {showChart && (
         <section aria-label="Monthly spend" className="mb-6 rounded-lg border border-stone-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <h2 className="mb-3 text-sm font-medium">Monthly spend by payment status</h2>
-          <SpendChart data={chartData} />
+          <SpendChart data={chartData} currency={active} />
         </section>
       )}
 
@@ -315,7 +372,7 @@ export default function Dashboard() {
                     onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
                     className="inline-flex items-center gap-1.5 font-medium hover:text-stone-900 focus-visible:outline-2 focus-visible:outline-sky-600 dark:hover:text-white"
                   >
-                    Cost (USD) <SortIcon className="size-3.5" aria-hidden />
+                    Cost ({active}) <SortIcon className="size-3.5" aria-hidden />
                   </button>
                 </th>
                 <th scope="col" className="px-4 py-3 font-medium">Payment status</th>
@@ -355,7 +412,7 @@ export default function Dashboard() {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-stone-600 dark:text-slate-300">{formatMonth(r.Month)}</td>
-                    <td className="px-4 py-3 text-right font-medium tabular-nums">{formatUsd(parseCost(r))}</td>
+                    <td className="px-4 py-3 text-right font-medium tabular-nums">{fmt(parseCost(r))}</td>
                     <td className="px-4 py-3">
                       <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${BADGE[r.PaymentStatus] ?? BADGE.UNPAID}`}>
                         {r.PaymentStatus}
