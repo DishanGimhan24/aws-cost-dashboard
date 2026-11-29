@@ -19,9 +19,15 @@ import {
   TriangleAlert,
   Wallet,
   Building2,
+  X,
 } from "lucide-react";
-import type { BillingRecord, CostApiResponse, PaymentStatus } from "@/types/billing";
+import type { AwsNotification, BillingRecord, CostApiResponse, PaymentStatus } from "@/types/billing";
 import { downloadCsv, formatCurrency, formatMonth, parseCost, recordsToCsv, type Currency } from "@/lib/format";
+import { isAlert, sortByUrgency } from "@/lib/notifications";
+import { useReadNotifications } from "@/lib/useReadNotifications";
+import AlertBanner from "./AlertBanner";
+import NotificationCenter from "./NotificationCenter";
+import NotificationDetailModal from "./NotificationDetailModal";
 import type { MonthlySpend } from "./SpendChart";
 
 const SpendChart = dynamic(() => import("./SpendChart"), {
@@ -75,6 +81,11 @@ export default function Dashboard() {
   const [currency, setCurrency] = useState<Currency>("USD");
   const [exchange, setExchange] = useState<ExchangeRate | null>(null);
   const [rateError, setRateError] = useState(false);
+  const [notifications, setNotifications] = useState<AwsNotification[]>([]);
+  const [activeNotification, setActiveNotification] = useState<AwsNotification | null>(null);
+  const [accountFilter, setAccountFilter] = useState<string | null>(null);
+  const { readIdList, markRead, markAllRead } = useReadNotifications();
+  const readIds = useMemo(() => new Set(readIdList), [readIdList]);
 
   const key = `${month}|${status}|${nonce}`;
   const loading = settled?.key !== key;
@@ -100,6 +111,7 @@ export default function Dashboard() {
         if (!res.ok || !body) throw new Error(body?.error ?? `Request failed (${res.status}).`);
 
         setData(body);
+        if (Array.isArray(body.aws_notifications)) setNotifications(body.aws_notifications);
         setMonths((prev) => {
           const merged = new Set(prev);
           body.records.forEach((r) => merged.add(r.Month));
@@ -142,22 +154,24 @@ export default function Dashboard() {
   const visible = useMemo<BillingRecord[]>(() => {
     const q = query.trim().toLowerCase();
     const rows = (data?.records ?? []).filter(
-      (r) => !q || r.AccountName.toLowerCase().includes(q) || r.AccountId.includes(q),
+      (r) =>
+        (!accountFilter || r.AccountId === accountFilter) &&
+        (!q || r.AccountName.toLowerCase().includes(q) || r.AccountId.includes(q)),
     );
     return rows.sort((a, b) => {
       if (sortDir) return (parseCost(a) - parseCost(b)) * (sortDir === "asc" ? 1 : -1);
       return b.Month.localeCompare(a.Month) || a.AccountName.localeCompare(b.AccountName);
     });
-  }, [data, query, sortDir]);
+  }, [data, query, sortDir, accountFilter]);
 
   const summary = useMemo(() => {
-    if (data && !query.trim()) return data.summary;
+    if (data && !query.trim() && !accountFilter) return data.summary;
     const sum = (s?: PaymentStatus) =>
       visible.filter((r) => !s || r.PaymentStatus === s).reduce((t, r) => t + parseCost(r), 0);
     const total = sum();
     const paid = sum("PAID");
     return { total_usd: total, paid_usd: paid, unpaid_usd: total - paid };
-  }, [data, query, visible]);
+  }, [data, query, accountFilter, visible]);
 
   const accountCount = useMemo(() => new Set(visible.map((r) => r.AccountId)).size, [visible]);
 
@@ -175,6 +189,16 @@ export default function Dashboard() {
       .sort((a, b) => a.month.localeCompare(b.month))
       .map((r) => ({ ...r, paid: +(r.paid * factor).toFixed(2), unpaid: +(r.unpaid * factor).toFixed(2), failed: +(r.failed * factor).toFixed(2) }));
   }, [visible, factor]);
+
+  const alerts = useMemo(
+    () => sortByUrgency(notifications.filter((n) => !readIds.has(n.NotificationId) && isAlert(n))),
+    [notifications, readIds],
+  );
+
+  function selectAccount(accountId: string) {
+    setAccountFilter(accountId);
+    setQuery("");
+  }
 
   async function copyId(id: string) {
     try {
@@ -229,6 +253,16 @@ export default function Dashboard() {
           <LogOut className="size-4" aria-hidden /> Sign out
         </button>
       </header>
+
+      {alerts.length > 0 && (
+        <AlertBanner
+          alert={alerts[0]}
+          moreCount={alerts.length - 1}
+          onViewAccount={selectAccount}
+          onOpenDetail={setActiveNotification}
+          onDismiss={markRead}
+        />
+      )}
 
       {/* KPI strip */}
       <section
@@ -314,6 +348,14 @@ export default function Dashboard() {
         </div>
 
         <div className="ml-auto flex gap-2">
+          <NotificationCenter
+            notifications={notifications}
+            readIds={readIds}
+            onMarkRead={markRead}
+            onMarkAllRead={markAllRead}
+            onSelectAccount={selectAccount}
+            onOpenDetail={setActiveNotification}
+          />
           <button type="button" onClick={() => setNonce((n) => n + 1)} disabled={loading} className={buttonCls}>
             <RefreshCw className={`size-4 ${loading ? "motion-safe:animate-spin" : ""}`} aria-hidden /> Refresh
           </button>
@@ -322,6 +364,23 @@ export default function Dashboard() {
           </button>
         </div>
       </section>
+
+      {accountFilter && (
+        <p className="mb-4 flex flex-wrap items-center gap-2 text-sm text-stone-600 dark:text-slate-300">
+          Showing account
+          <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 py-0.5 pl-2.5 pr-1 font-medium tabular-nums text-sky-800 dark:bg-sky-500/15 dark:text-sky-300">
+            {accountFilter}
+            <button
+              type="button"
+              onClick={() => setAccountFilter(null)}
+              aria-label="Clear account filter"
+              className="rounded-full p-0.5 hover:bg-sky-200 dark:hover:bg-sky-500/30"
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          </span>
+        </p>
+      )}
 
       {currency === "LKR" && (
         <p role="status" className="mb-4 text-sm text-stone-500 dark:text-slate-400">
@@ -438,6 +497,18 @@ export default function Dashboard() {
           </p>
         )}
       </section>
+
+      <NotificationDetailModal
+        notification={activeNotification}
+        isOpen={activeNotification !== null}
+        isRead={activeNotification ? readIds.has(activeNotification.NotificationId) : false}
+        onClose={() => setActiveNotification(null)}
+        onFilterAccount={(accountId) => {
+          selectAccount(accountId);
+          setActiveNotification(null);
+        }}
+        onMarkRead={(id) => markRead(id)}
+      />
     </main>
   );
 }

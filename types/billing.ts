@@ -16,8 +16,23 @@ export interface CostSummary {
   unpaid_usd: number;
 }
 
+export interface AwsNotification {
+  NotificationId: string;
+  AccountId: string;
+  AccountName: string;
+  Source: string;
+  Service: string;
+  Title: string;
+  Message: string;
+  Severity: "CRITICAL" | "WARNING" | "INFO" | string;
+  /** ISO 8601 timestamp */
+  EventTime: string;
+  IsRead: boolean;
+}
+
 export interface CostApiResponse {
   count: number;
   summary: CostSummary;
   records: BillingRecord[];
+  aws_notifications?: AwsNotification[];
 }
